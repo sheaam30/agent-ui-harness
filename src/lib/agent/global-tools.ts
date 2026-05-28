@@ -1,6 +1,7 @@
 import { Type } from '@sinclair/typebox';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { getAllTickets, getTicket } from '../ticket-store';
+import { processTicket } from '../queue';
 import type { ComposeViewPayload } from '../../types/agui';
 
 const list_reviews: AgentTool = {
@@ -78,4 +79,31 @@ Fetch data with list_reviews / get_review_details first, then pass it inline as 
   },
 };
 
-export const globalOrchestratorTools: AgentTool[] = [list_reviews, get_review_details, compose_view];
+const start_review: AgentTool = {
+  name: 'start_review',
+  label: 'Start Review',
+  description: 'Kick off the AI review pipeline for a contract that is currently in the ready queue (status: queued). Use list_reviews first to find the ticketId.',
+  parameters: Type.Object({
+    ticketId: Type.String({ description: 'The ID of the queued ticket to start' }),
+  }),
+  execute: async (_id, args) => {
+    const { ticketId } = args as { ticketId: string };
+    const ticket = getTicket(ticketId);
+    if (!ticket) {
+      return { content: [{ type: 'text' as const, text: `Ticket ${ticketId} not found` }], details: null };
+    }
+    if (ticket.status !== 'queued') {
+      return { content: [{ type: 'text' as const, text: `Ticket is already ${ticket.status} — can only start queued tickets` }], details: null };
+    }
+    if (!ticket.contractText) {
+      return { content: [{ type: 'text' as const, text: 'No contract text stored for this ticket' }], details: null };
+    }
+    processTicket(ticketId, ticket.contractText).catch(console.error);
+    return {
+      content: [{ type: 'text' as const, text: `Review started for ${ticket.filename}` }],
+      details: { ticketId, filename: ticket.filename },
+    };
+  },
+};
+
+export const globalOrchestratorTools: AgentTool[] = [list_reviews, get_review_details, start_review, compose_view];

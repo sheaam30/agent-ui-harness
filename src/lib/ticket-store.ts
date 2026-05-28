@@ -1,5 +1,6 @@
 import type { FlagClauseArgs, CompleteReviewArgs, ClassificationResult } from './agent/tools';
 import type { AGUIEvent } from '../types/agui';
+import { FIXTURES } from './fixtures';
 
 export type TicketStatus =
   | 'queued'
@@ -14,6 +15,8 @@ export interface Ticket {
   id: string;
   filename: string;
   status: TicketStatus;
+  // Stored server-side only — not exposed to clients — so pipeline can start later
+  contractText?: string;
   submittedAt: string;
   startedAt?: string;
   completedAt?: string;
@@ -59,7 +62,7 @@ export function getAllTickets(): Ticket[] {
   );
 }
 
-export function createTicket(id: string, filename: string): Ticket {
+export function createTicket(id: string, filename: string, contractText?: string): Ticket {
   const ticket: Ticket = {
     id,
     filename,
@@ -68,11 +71,13 @@ export function createTicket(id: string, filename: string): Ticket {
     findings: [],
     findingsCount: 0,
     clauseActions: {},
+    contractText,
   };
   tickets.set(id, ticket);
   emitTicketUpdate(ticket);
   return ticket;
 }
+
 
 export function deleteTicket(id: string): void {
   tickets.delete(id);
@@ -136,4 +141,10 @@ export function emitTicketEvent(ticketId: string, event: AGUIEvent): void {
       // ignore subscriber errors
     }
   }
+}
+
+// Seed the ready queue with sample contracts on server start.
+// Runs after all const declarations to avoid temporal dead zone issues.
+for (const fixture of FIXTURES) {
+  createTicket(crypto.randomUUID(), fixture.filename, fixture.text);
 }

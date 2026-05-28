@@ -121,6 +121,25 @@ export function Dashboard() {
     }
   }, []);
 
+  const handleStartTicket = useCallback(async (ticketId: string) => {
+    try {
+      await fetch('/api/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticketId }),
+      });
+    } catch (err) {
+      console.error('Failed to start review:', err);
+    }
+  }, []);
+
+  const handleStartAll = useCallback(async () => {
+    const queued = tickets.filter(t => t.status === 'queued');
+    for (const t of queued) {
+      await handleStartTicket(t.id);
+    }
+  }, [tickets, handleStartTicket]);
+
   const handleTicketClick = useCallback((ticketId: string) => {
     router.push(`/review/${ticketId}`);
   }, [router]);
@@ -144,7 +163,7 @@ export function Dashboard() {
       }}>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
           <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '-0.01em' }}>
-            Lex Bridge
+            Agent UI Harness
           </span>
           <span style={{
             fontSize: 11, fontWeight: 500, textTransform: 'uppercase', letterSpacing: '0.06em',
@@ -154,21 +173,39 @@ export function Dashboard() {
           </span>
         </div>
 
-        <button
-          onClick={() => setShowModal(true)}
-          style={{
-            padding: '7px 14px', fontSize: 12, fontWeight: 600,
-            borderRadius: 6, border: 'none', cursor: 'pointer',
-            background: 'var(--text-primary)', color: '#FFFFFF',
-            display: 'flex', alignItems: 'center', gap: 5,
-            transition: 'opacity 0.15s',
-          }}
-          onMouseEnter={e => (e.currentTarget.style.opacity = '0.85')}
-          onMouseLeave={e => (e.currentTarget.style.opacity = '1')}
-        >
-          <span style={{ fontSize: 15, lineHeight: 1 }}>+</span>
-          New Review
-        </button>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          {tickets.some(t => t.status === 'queued') && (
+            <button
+              onClick={handleStartAll}
+              style={{
+                padding: '7px 14px', fontSize: 12, fontWeight: 600,
+                borderRadius: 6, cursor: 'pointer',
+                background: 'var(--interactive)', color: '#FFFFFF', border: 'none',
+                display: 'flex', alignItems: 'center', gap: 5,
+                transition: 'opacity 0.15s',
+              }}
+              onMouseEnter={e => (e.currentTarget.style.opacity = '0.85')}
+              onMouseLeave={e => (e.currentTarget.style.opacity = '1')}
+            >
+              ▶ Start All Ready
+            </button>
+          )}
+          <button
+            onClick={() => setShowModal(true)}
+            style={{
+              padding: '7px 14px', fontSize: 12, fontWeight: 600,
+              borderRadius: 6, border: 'none', cursor: 'pointer',
+              background: 'var(--text-primary)', color: '#FFFFFF',
+              display: 'flex', alignItems: 'center', gap: 5,
+              transition: 'opacity 0.15s',
+            }}
+            onMouseEnter={e => (e.currentTarget.style.opacity = '0.85')}
+            onMouseLeave={e => (e.currentTarget.style.opacity = '1')}
+          >
+            <span style={{ fontSize: 15, lineHeight: 1 }}>+</span>
+            New Review
+          </button>
+        </div>
       </header>
 
       {/* Main scroll area */}
@@ -281,7 +318,8 @@ export function Dashboard() {
                     findingsCount={ticket.findingsCount}
                     currentStageMessage={ticket.currentStageMessage}
                     error={ticket.error}
-                    onClick={() => handleTicketClick(ticket.id)}
+                    onClick={ticket.status !== 'queued' ? () => handleTicketClick(ticket.id) : undefined}
+                    onStart={ticket.status === 'queued' ? () => handleStartTicket(ticket.id) : undefined}
                   />
                 ))}
               </div>

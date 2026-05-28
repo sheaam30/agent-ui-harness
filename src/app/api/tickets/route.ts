@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAllTickets, createTicket } from '../../../lib/ticket-store';
-import { processTicket } from '../../../lib/queue';
 
 export async function GET() {
   return NextResponse.json({ tickets: getAllTickets() });
@@ -50,11 +49,10 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // Create ticket in 'queued' state with contract text stored — pipeline starts
+  // only when the user explicitly clicks Start.
   const id = crypto.randomUUID();
-  const ticket = createTicket(id, file.name);
-
-  // Fire and forget
-  processTicket(id, cleaned).catch(console.error);
+  const ticket = createTicket(id, file.name, cleaned);
 
   return NextResponse.json({ ticket });
 }

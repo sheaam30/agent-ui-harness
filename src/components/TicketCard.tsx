@@ -22,6 +22,7 @@ export interface TicketCardProps {
   currentStageMessage?: string;
   error?: string;
   onClick?: () => void;
+  onStart?: () => void;
 }
 
 function timeAgo(date: Date): string {
@@ -179,6 +180,7 @@ export function TicketCard({
   currentStageMessage,
   error,
   onClick,
+  onStart,
 }: TicketCardProps) {
   const running = status === 'classifying' || status === 'reviewing' || status === 'synthesizing';
 
@@ -274,6 +276,25 @@ export function TicketCard({
             <span style={{ fontSize: 12, color: 'var(--risk-medium)', fontWeight: 500 }}>
               Waiting for your input
             </span>
+          </div>
+        )}
+
+        {status === 'queued' && onStart && (
+          <div style={{ marginTop: 8 }}>
+            <button
+              onClick={e => { e.stopPropagation(); onStart(); }}
+              style={{
+                padding: '5px 14px', fontSize: 12, fontWeight: 600,
+                borderRadius: 6, border: 'none', cursor: 'pointer',
+                background: 'var(--interactive)', color: '#fff',
+                display: 'inline-flex', alignItems: 'center', gap: 5,
+                transition: 'opacity 0.15s',
+              }}
+              onMouseEnter={e => (e.currentTarget.style.opacity = '0.85')}
+              onMouseLeave={e => (e.currentTarget.style.opacity = '1')}
+            >
+              ▶ Start Review
+            </button>
           </div>
         )}
       </div>

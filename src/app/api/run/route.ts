@@ -1,108 +1,23 @@
-import { NextRequest } from 'next/server';
-import { createClassifierAgent } from '../../../lib/agent/agents';
-import {
-  makeRunStarted,
-  makeTextStart,
-  makeTextContent,
-  makeTextEnd,
-  makeToolStart,
-  makeRunFinished,
-  makeRunError,
-  toolResultToComponent,
-} from '../../../lib/agent/event-translator';
-import { createSession, getSession } from '../../../lib/session-store';
-import type { AGUIEvent } from '../../../types/agui';
-import type { AgentEvent } from '@earendil-works/pi-agent-core';
-
-function sseFormat(event: AGUIEvent): string {
-  return `data: ${JSON.stringify(event)}\n\n`;
-}
+import { NextRequest, NextResponse } from 'next/server';
+import { getTicket } from '../../../lib/ticket-store';
+import { processTicket } from '../../../lib/queue';
 
 export async function POST(req: NextRequest) {
-  const { message, sessionId } = await req.json() as { message: string; sessionId?: string };
-  const sid = sessionId ?? crypto.randomUUID();
+  const { ticketId } = await req.json() as { ticketId: string };
 
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream({
-    async start(controller) {
-      const send = (event: AGUIEvent) => {
-        controller.enqueue(encoder.encode(sseFormat(event)));
-      };
+  const ticket = getTicket(ticketId);
+  if (!ticket) {
+    return NextResponse.json({ error: 'Ticket not found' }, { status: 404 });
+  }
+  if (ticket.status !== 'queued') {
+    return NextResponse.json({ error: 'Ticket is not in queued state' }, { status: 400 });
+  }
+  if (!ticket.contractText) {
+    return NextResponse.json({ error: 'No contract text stored for this ticket' }, { status: 400 });
+  }
 
-      try {
-        let session = getSession(sid);
-        if (!session) {
-          const agent = createClassifierAgent();
-          session = createSession(sid, message, agent);
-        }
-        const agent = session.currentAgent;
+  // Fire and forget — progress streams via SSE on the ticket events endpoint
+  processTicket(ticketId, ticket.contractText).catch(console.error);
 
-        send(makeRunStarted(crypto.randomUUID(), crypto.randomUUID()));
-
-        let currentTextMsgId: string | null = null;
-        let isInterrupt = false;
-        const pendingToolArgs = new Map<string, Record<string, unknown>>();
-
-        const unsubscribe = agent.subscribe(async (event: AgentEvent) => {
-          if (event.type === 'message_update') {
-            const ame = event.assistantMessageEvent;
-            if (ame.type === 'text_start') {
-              currentTextMsgId = crypto.randomUUID();
-              send(makeTextStart(currentTextMsgId));
-            } else if (ame.type === 'text_delta') {
-              send(makeTextContent(ame.delta));
-            } else if (ame.type === 'text_end') {
-              send(makeTextEnd());
-              currentTextMsgId = null;
-            }
-          } else if (event.type === 'tool_execution_start') {
-            pendingToolArgs.set(event.toolCallId, event.args as Record<string, unknown>);
-            send(makeToolStart(event.toolName, event.toolCallId));
-          } else if (event.type === 'tool_execution_end') {
-            const args = pendingToolArgs.get(event.toolCallId) ?? {};
-            pendingToolArgs.delete(event.toolCallId);
-            const { events, isInterrupt: toolInterrupt } = toolResultToComponent(
-              event.toolName,
-              event.toolCallId,
-              args
-            );
-            for (const e of events) send(e);
-            if (toolInterrupt) {
-              isInterrupt = true;
-              const customEvent = events.find(e => e.type === 'CUSTOM_EVENT');
-              if (customEvent && customEvent.type === 'CUSTOM_EVENT') {
-                session!.pendingQuestionId = (customEvent.value as { id: string }).id;
-              }
-              agent.abort();
-            }
-          } else if (event.type === 'agent_end') {
-            if (currentTextMsgId) {
-              send(makeTextEnd());
-              currentTextMsgId = null;
-            }
-            send(makeRunFinished(isInterrupt ? 'interrupt' : 'success'));
-          }
-        });
-
-        await agent.prompt(message);
-        unsubscribe();
-
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (!msg.includes('abort') && !msg.includes('Abort')) {
-          send(makeRunError(msg));
-        }
-      } finally {
-        controller.close();
-      }
-    },
-  });
-
-  return new Response(stream, {
-    headers: {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      'X-Session-Id': sid,
-    },
-  });
+  return NextResponse.json({ ok: true });
 }

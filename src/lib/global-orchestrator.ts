@@ -10,3 +10,9 @@ export function getGlobalOrchestratorAgent(): Agent {
   }
   return _globalOrchestratorAgent;
 }
+
+// Clears the singleton so it rebuilds with the latest tools/prompt on next call.
+// Call this after updating globalOrchestratorTools in development.
+export function resetGlobalOrchestratorAgent(): void {
+  _globalOrchestratorAgent = null;
+}
