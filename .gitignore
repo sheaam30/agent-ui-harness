@@ -30,8 +30,13 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# env files (can opt-in for committing if needed)
+# env files (keep example, ignore actuals)
 .env*
+!.env.local.example
+
+# generated sample contracts (may contain business-sensitive content)
+/samples/
+*.docx
 
 # vercel
 .vercel
