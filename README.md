@@ -6,15 +6,123 @@ A proof-of-concept for **bidirectional agent-UI state sharing** using the [AG-UI
 
 Most agent UIs work like this: user types in chat → agent responds in chat. That's one channel, and it's limiting.
 
-This project proves three different mechanics:
+This project demonstrates four distinct generative UI patterns, each with a different relationship between agent and interface:
 
-| Mechanic | What it looks like |
-|---|---|
-| **Agent → whole page** | A live risk badge in the header updates token-by-token as the reviewer agent finds risky clauses — before the final memo is written |
-| **Page → agent (implicit)** | Accept/redline clauses using UI buttons. Ask the agent "what's left to negotiate?" — it already knows, without being told in chat |
-| **Agent picks components** | Ask the global orchestrator to compare contracts — it renders actual `ContractSummary` cards in the panel, not a text description |
+| Pattern | Where it lives | How it works |
+|---|---|---|
+| **Static agent-populated** | Right panel — findings feed | Fixed layout; agent streams clause cards and memo into it |
+| **AG-UI state sync** | Header risk badge | Agent emits `STATE_DELTA` patches; any subscribed component re-renders |
+| **A2UI dynamic workspace** | Left panel | Agent decides what component to show based on pipeline stage; replaces the whole panel |
+| **Declarative component selection** | Global chat FAB | Agent picks from a registered component vocabulary; frontend renders natively |
 
-The foundation is **per-page shared state**: each page has a typed state object that both the UI and the agent can read from and write to. Chat is one channel among many, not the primary interface.
+Chat is one channel among many, not the primary interface. The foundation is **per-page shared state** that both the agent and the UI can read from and write to.
+
+---
+
+## The four generative UI patterns
+
+### 1. Static agent-populated UI
+
+The simplest form. The layout is fixed at build time; the agent populates it with data via structured events.
+
+**Where:** The right panel on the review detail page — findings feed with clause cards and the final memo.
+
+**How it works:** The reviewer agent calls `flag_clause` for each substantive clause. Each call emits a `CUSTOM_EVENT` carrying structured clause data. The `FindingsFeed` component renders them as they arrive. The synthesizer calls `complete_review` to emit the final memo card. The layout never changes; only the content.
+
+```
+Reviewer calls flag_clause →
+  CUSTOM_EVENT { name: 'a2ui', value: ClauseCard { risk: 'high', ... } }
+  → FindingsFeed appends a ClauseCard
+```
+
+**Use this when:** The structure of what the agent produces is predictable. You know what components you need; the agent just fills them with data.
+
+---
+
+### 2. AG-UI state sync
+
+The agent writes to a shared state object using RFC 6902 JSON Patch operations. Any UI component subscribed to that state re-renders — anywhere on the page, not just in a feed.
+
+**Where:** The live risk badge in the header, which updates mid-review as clauses are found. Clause action decisions made in chat sync back to the clause cards in the feed.
+
+**How it works:** After each `flag_clause`, the pipeline calculates the running max risk level and emits a `STATE_DELTA` event. The `ReviewDetailShell` applies the patch via `usePageAgentState`. The header reads `sessionState.overallRisk` and re-renders. When the agent records a clause decision via chat, it emits a `STATE_DELTA` with path `/clauseActions/{clauseType}` — the clause card updates without a page refresh.
+
+```
+Reviewer finds high-risk clause →
+  STATE_DELTA [{ op: "replace", path: "/overallRisk", value: "high" }]
+  → header risk badge turns red immediately
+
+User accepts clause via UI button →
+  clauseActions["Indemnification"] = "accepted" written to shared state
+  → next chat message includes this automatically, agent already knows
+```
+
+**Use this when:** The agent needs to update something that lives outside a feed — a header, a sidebar, a status indicator — or when user actions need to flow back to the agent without explicit chat messages.
+
+---
+
+### 3. A2UI dynamic workspace
+
+The agent decides *what component to render* based on the current state of the work. The left panel is not a fixed layout — it is entirely composed by the agent, and the composition changes as the pipeline progresses through stages.
+
+**Where:** The left panel on the review detail page.
+
+**How it works:** At each key pipeline milestone, the agent emits a `CUSTOM_EVENT { name: 'a2ui-workspace', value: A2UIWorkspaceComponent }`. The `WorkspacePanel` component receives the latest value and renders whichever component was specified. There are three registered workspace components:
+
+| Stage | A2UI component emitted | What it shows |
+|---|---|---|
+| Classifier completes | `ContractIdentityCard` | Contract type, parties, direction, "watch for" list |
+| Each `flag_clause` | `RiskMap` (updated live) | Category-grouped findings with risk bars |
+| Synthesizer completes | `NegotiationWorkspace` | Priority-sorted checklist with progress bar |
+
+The agent doesn't control how each component renders — it just names the component and provides the data. The frontend resolves the name against a registry and renders it natively. This keeps a clear trust boundary: the agent declares intent, the app decides presentation.
+
+```
+Classifier calls classification_complete →
+  CUSTOM_EVENT { name: 'a2ui-workspace', value: {
+    type: 'ContractIdentityCard',
+    contractType: 'SOW',
+    parties: { provider: 'TechWave', client: 'Orion Retail' },
+    watchFor: ['Acceptance criteria', 'Scope creep provisions', ...]
+  }}
+  → WorkspacePanel swaps content, label changes to "Classification"
+
+Each flag_clause call →
+  CUSTOM_EVENT { name: 'a2ui-workspace', value: {
+    type: 'RiskMap',
+    categories: [{ name: 'Liability & Risk', maxRisk: 'high', count: 3 }, ...]
+  }}
+  → WorkspacePanel re-renders with updated bars
+```
+
+**Use this when:** Different states of a workflow warrant genuinely different UI surfaces, not just different data in the same surface. The agent knows which surface is most useful at each point.
+
+---
+
+### 4. Declarative component selection
+
+The global orchestrator agent can pick from a registered component vocabulary and compose novel view layouts — without the app having pre-defined that layout. The agent assembles the view from parts; the frontend renders the parts natively.
+
+**Where:** The global "Ask Lex" FAB on the dashboard.
+
+**How it works:** The orchestrator has a `compose_view` tool. When called, the pipeline emits a `CUSTOM_EVENT { name: 'compose_view' }` with a list of component instances and their data props. `GlobalChatFab` resolves each component name against the client-side registry and renders them in the chat panel — not as text descriptions.
+
+```
+User: "Compare my last two reviews"
+  → agent calls list_reviews, get_review_details x2
+  → agent calls compose_view {
+      title: "Contract Comparison",
+      components: [
+        { type: "ContractSummary", props: { filename: "MSA-DataEdge...", overallRisk: "high", ... } },
+        { type: "ContractSummary", props: { filename: "NDA-Vertex...", overallRisk: "medium", ... } }
+      ]
+    }
+  → FAB renders two ContractSummary cards side by side
+```
+
+**Use this when:** The agent needs to assemble a view the app doesn't have a pre-built template for — comparisons, summaries across multiple items, ad-hoc dashboards.
+
+---
 
 ## Stack
 
@@ -51,115 +159,73 @@ npm install
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000).
+Open [http://localhost:3000](http://localhost:3000). Three sample contracts (MSA, SOW, NDA) are pre-loaded in the ready queue on startup.
 
-## How it works
+---
 
-### Upload a contract
+## Shared state per page
 
-Click **New Review**, upload a PDF or DOCX. The app extracts the text and kicks off a three-agent pipeline:
-
-1. **Classifier** — identifies contract type (SOW/MSA/NDA), parties, inbound/outbound direction
-2. **Reviewer** — goes clause by clause, calling `flag_clause` for every substantive clause with a risk assessment
-3. **Synthesizer** — produces a final review memo with executive summary and ranked recommendations
-
-Each agent uses the AG-UI protocol to stream structured events to the UI as it works.
-
-### Shared state per page
-
-Each page maintains a typed state object that is automatically included as context in every agent message:
+Each page maintains a typed state object automatically included as context in every agent message:
 
 ```typescript
-// Review page state — agent always knows this
+// Review page — agent always knows this
 interface ReviewSessionState {
-  status: 'reviewing' | 'complete' | ...;
+  status: 'reviewing' | 'complete' | 'needs_input' | ...;
   overallRisk?: 'high' | 'medium' | 'low';
   findingsCount: number;
   clauseActions: Record<string, 'accepted' | 'redline' | 'escalated'>;
   // ...
 }
+
+// Dashboard — orchestrator always knows this
+interface DashboardState {
+  activeFilter: 'all' | 'active' | 'complete' | 'needs_input';
+  totalCount: number;
+  highRiskCount: number;
+  // ...
+}
 ```
 
-When you accept a clause using the UI button, that updates `clauseActions` in the state. When you next open the chat, the agent's prompt automatically includes the full state — it already knows what you decided.
+Implemented via the `usePageAgentState<T>` hook in `src/lib/use-page-state.ts`. State flows bidirectionally: agents write via `STATE_DELTA`, users write via `patchState()`, and every chat message automatically includes `serializeState(getSnapshot())` as a context prefix.
 
-When the agent records a decision via chat, it emits a `STATE_DELTA` event that patches the shared state, and the clause card in the UI updates immediately.
+---
 
-### AG-UI events
+## AG-UI events used
 
-The app uses the full AG-UI spec:
-- `RUN_STARTED` / `RUN_FINISHED` — run lifecycle with `threadId` and `runId`
-- `TEXT_MESSAGE_START/CONTENT/END` — streaming text with `role` and `delta`
-- `TOOL_CALL_START/END` — tool execution with `toolCallName`
-- `STATE_DELTA` — RFC 6902 JSON Patch operations for live state updates
-- `STEP_STARTED/STEP_FINISHED` — pipeline stage tracking
-- `CUSTOM_EVENT` — declarative component rendering (`compose_view`)
+| Category | Events |
+|---|---|
+| Lifecycle | `RUN_STARTED` (with `threadId`, `runId`) · `RUN_FINISHED` · `RUN_ERROR` |
+| Text | `TEXT_MESSAGE_START` (with `role`) · `TEXT_MESSAGE_CONTENT` (with `delta`) · `TEXT_MESSAGE_END` |
+| Tools | `TOOL_CALL_START` (with `toolCallName`) · `TOOL_CALL_END` |
+| Steps | `STEP_STARTED` · `STEP_FINISHED` |
+| State | `STATE_SNAPSHOT` · `STATE_DELTA` (RFC 6902) |
+| Custom | `CUSTOM_EVENT` name `a2ui` — pipeline component events |
+| Custom | `CUSTOM_EVENT` name `a2ui-workspace` — A2UI dynamic workspace |
+| Custom | `CUSTOM_EVENT` name `compose_view` — declarative component selection |
 
-### Chat
-
-Once a review is complete, a **Lex** chat widget lets you ask questions about the contract. Lex knows the full findings, your clause decisions, and the current page state. You can tell it your decision on a clause in chat and the UI updates — no need to go back and click the button.
-
-A **global Ask Lex FAB** on the dashboard talks to an orchestrator agent that can see all contracts in the queue, fetch findings, and compose visual summaries using registered UI components.
-
-## Architecture
-
-```mermaid
-flowchart TD
-    subgraph Browser["Browser"]
-        UI["Dashboard / Review Detail"]
-        State["Per-page shared state\n(usePageAgentState)"]
-        ChatUI["Chat Widget / FAB"]
-    end
-
-    subgraph API["Next.js API Routes"]
-        Upload["/api/upload"]
-        Tickets["/api/tickets"]
-        Events["/api/tickets/[id]/events\nSSE stream"]
-        Chat["/api/chat"]
-        Orchestrator["/api/orchestrator"]
-    end
-
-    subgraph Pipeline["Agent Pipeline"]
-        Classifier["Classifier"]
-        Reviewer["Reviewer"]
-        Synthesizer["Synthesizer"]
-        Classifier --> Reviewer --> Synthesizer
-    end
-
-    subgraph LLM["LLM Provider"]
-        API2["OpenAI-compatible API"]
-    end
-
-    UI <--> State
-    State -->|"state snapshot\nwith every message"| Chat
-    Chat -->|"STATE_DELTA\nupdates UI"| State
-    UI --> Upload --> Tickets
-    Tickets --> Pipeline
-    Pipeline -->|"AG-UI events\nvia SSE"| Events --> UI
-    Pipeline --> LLM
-    ChatUI --> Chat --> LLM
-    ChatUI --> Orchestrator --> LLM
-```
+---
 
 ## Key files
 
 ```
 src/
-  types/agui.ts              — AG-UI event type definitions (spec-compliant)
+  types/agui.ts              — AG-UI event types + A2UIWorkspaceComponent types
   lib/
-    use-page-state.ts        — usePageAgentState<T> hook (the core abstraction)
+    use-page-state.ts        — usePageAgentState<T> hook
     state-schemas.ts         — ReviewSessionState, DashboardState + serializers
     agent/
-      agents.ts              — Agent factory functions
+      agents.ts              — Agent factory functions + system prompts
       tools.ts               — AgentTool definitions (TypeBox schemas)
       event-translator.ts    — pi-agent-core events → AG-UI events
-      global-tools.ts        — Global orchestrator tools (list_reviews, compose_view)
-    pipeline.ts              — Sequential agent orchestration
-    ticket-store.ts          — In-memory ticket state + SSE pub/sub
-    session-store.ts         — In-memory agent session state
+      global-tools.ts        — Orchestrator tools: list_reviews, start_review, compose_view
+    pipeline.ts              — Sequential pipeline + workspace layout builders
+    ticket-store.ts          — In-memory ticket queue + SSE pub/sub
+    fixtures.ts              — Auto-seeded sample contracts (MSA, SOW, NDA)
   components/
-    Dashboard.tsx            — Main dashboard with shared DashboardState
+    Dashboard.tsx            — Dashboard with shared DashboardState
     ReviewDetailShell.tsx    — Review detail with shared ReviewSessionState
-    ChatWidget.tsx           — Per-review chat (injects state snapshot)
+    WorkspacePanel.tsx       — A2UI dynamic workspace renderer
+    ChatWidget.tsx           — Per-review chat + clarification handling
     GlobalChatFab.tsx        — Global orchestrator chat + declarative rendering
     MarkdownMessage.tsx      — Markdown renderer for agent responses
 ```
@@ -167,16 +233,5 @@ src/
 ## Notes
 
 - **All state is in-memory** — restarting the server clears all tickets and sessions
-- **Turbopack cache** — disabled (`turbopackFileSystemCacheForDev: false` in `next.config.ts`) to prevent OOM on startup. If you re-enable it and hit memory issues, delete `.next/`
+- **Turbopack cache** — disabled (`turbopackFileSystemCacheForDev: false`) to prevent OOM. If you re-enable it and hit memory issues, delete `.next/`
 - **Node >= 22.19.0** required by `@earendil-works/pi-agent-core`
-
-## Sample contracts
-
-Sample contracts for testing are in the `samples/` directory (not included in git). Generate them:
-
-```bash
-# From the project root
-node ../generate-samples.mjs
-```
-
-Or upload any PDF or DOCX contract directly.
